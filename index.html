@@ -4984,6 +4984,8 @@ function suscribir() {
   if (soyDueno) db.collection('usuarios').onSnapshot(s => { USUARIOS = s.docs.map(d => ({ ...d.data(), _id: d.id })); }, fallo);
   if (soyDueno) db.collection('rrhh_resumen').orderBy('fecha', 'desc').limit(3).onSnapshot(s => { RRHH_RES = s.docs.map(d => d.data()); if (modo === 'rrhh') dibujarRRHH(); }, fallo);
   if (soyDueno) db.doc('enlaces/rrhh').onSnapshot(d => { CFG_RRHH = d.exists ? (d.data() || {}) : {}; if (modo === 'rrhh') dibujarRRHH(); }, fallo);
+  // Remitos del último año, para el avance del plan de montaje en PCP (solo el gerente)
+  if (soyDueno) db.collection('remitos').where('dia', '>=', String(+AAMMDD.slice(0, 2) - 1).padStart(2, '0') + AAMMDD.slice(2, 4) + '01').onSnapshot(s => { REM_PCP = s.docs.map(d => d.data()); if (modo === 'pcp') dibujarPCP(); }, fallo);
   if (soyDueno) db.collection('pcp').onSnapshot(s => { PCP = Object.fromEntries(s.docs.map(d => [d.id, d.data()])); if (modo === 'pcp') dibujarPCP(); }, fallo);
   db.collection('herreria_mov').onSnapshot(s => { HER_MOV = s.docs.map(d => ({ ...d.data(), _id: d.id })); llego(s); dibujarLogistica(); }, fallo);
   db.collection('probetas').where('dia', '>=', probSumar(AAMMDD, -120)).onSnapshot(s => { PROBETAS = s.docs.map(d => ({ ...d.data(), _id: d.id })); llego(s); dibujarLogistica(); }, fallo);
@@ -5285,6 +5287,50 @@ function calculoPCP() {
   const sh = stockHer(), her = piezas.filter(x => x.tipo === 'pared' && x.prod).map(x => ({ ...x, her: Math.max(0, (sh[x.key] || {}).hay || 0) }));
   return { plan, tipos, piezas, mats, m3, m2, her, excluidos, p2, p2m2, p2m3 };
 }
+// ---------- Avance del plan de montaje (pedido del gerente 03/12/2026): despachos del mes contra el plan ----------
+// Cuenta las piezas de los remitos del mes que son parte del juego de cada casa del plan (hasta lo que pide el plan).
+// La de 44 m² y la de 60 m² usan las piezas de la Casa 1: se miden juntas.
+let REM_PCP = [];
+function avancePCP(c) {
+  const aamm = pcpMes.slice(2, 4) + pcpMes.slice(5, 7), desp = {}, fuera = { n: 0 };
+  const rems = REM_PCP.filter(r => r && !r.anulado && String(r.dia || '').startsWith(aamm));
+  for (const r of rems) for (const x of r.paneles || []) {
+    const casa = +((String(x.casa || '').match(/Casa (\d+)/) || [])[1] || 0), tipo = /^losa/i.test(x.nombre || '') ? 'losa' : 'pared';
+    const k = keyTipo(casa, tipo, x.cod); desp[k] = (desp[k] || 0) + (+x.cantidad || 1);
+  }
+  const dem = {}; for (const t of c.tipos) for (const x of [...t.kit.paredes, ...t.kit.losas]) dem[x.key] = (dem[x.key] || 0) + t.n;
+  for (const [k, q] of Object.entries(desp)) fuera.n += Math.max(0, q - (dem[k] || 0));
+  const filas = [1, 3, 4].map(casa => {
+    const ts = c.tipos.filter(t => t.t.casa === casa && t.n); if (!ts.length) return null;
+    const n = ts.reduce((a, t) => a + t.n, 0), keys = Object.keys(dem).filter(k => k.startsWith(casa + '|') && dem[k] > 0);
+    const sum = f => keys.filter(f).reduce((a, k) => a + dem[k], 0), hecho = f => keys.filter(f).reduce((a, k) => a + Math.min(desp[k] || 0, dem[k]), 0);
+    const esP = k => k.includes('|pared|'), esL = k => k.includes('|losa|');
+    // Casas completas: cuántas veces salió el juego entero (paredes y losas)
+    const kit = [...kitDe(casa, 'pared').map(([cod]) => keyTipo(casa, 'pared', cod)), ...kitDe(casa, 'losa').map(([cod]) => keyTipo(casa, 'losa', cod))];
+    const completas = Math.min(n, ...kit.map(k => desp[k] || 0));
+    return { casa, nombre: ts.map(t => t.t.nombre.split(' · ')[0]).join(' + '), n, pP: sum(esP), hP: hecho(esP), pL: sum(esL), hL: hecho(esL), completas };
+  }).filter(Boolean);
+  const tot = filas.reduce((a, f) => ({ plan: a.plan + f.pP + f.pL, hecho: a.hecho + f.hP + f.hL, n: a.n + f.n, completas: a.completas + f.completas }), { plan: 0, hecho: 0, n: 0, completas: 0 });
+  // Ritmo: porcentaje del mes transcurrido (mes actual), todo si ya pasó, nada si es futuro
+  const hoy = new Date(), mesHoy = hoy.getFullYear() + '-' + String(hoy.getMonth() + 1).padStart(2, '0');
+  const diasMes = new Date(+pcpMes.slice(0, 4), +pcpMes.slice(5, 7), 0).getDate();
+  const ritmo = pcpMes < mesHoy ? 1 : pcpMes > mesHoy ? 0 : hoy.getDate() / diasMes;
+  return { filas, tot, fuera: fuera.n, remitos: rems.length, ritmo, actual: pcpMes === mesHoy };
+}
+const pctTxt = (a, b) => b ? Math.round(a / b * 100) + ' %' : '—';
+function htmlAvancePCP(c) {
+  const a = avancePCP(c); if (!a.filas.length) return '';
+  const pct = a.tot.plan ? a.tot.hecho / a.tot.plan : 0, dif = pct - a.ritmo;
+  const estado = a.ritmo === 0 ? '' : dif >= -0.05 ? '<span class="etq ok">en ritmo</span>' : '<span class="etq bad">atrasado</span>';
+  const barra = (h, p) => `<div class="barra-min" style="min-width:90px"><div class="riel"><i style="width:${p ? Math.min(100, h / p * 100) : 0}%"></i></div></div>`;
+  return `<details open style="margin:4px 0 10px"><summary><b>Avance del plan</b> <small class="ayuda">· despachos de ${esc(mesTxt(pcpMes))} contra el plan de montaje</small></summary>
+    <p style="margin:6px 0"><b style="font-size:20px">${pctTxt(a.tot.hecho, a.tot.plan)}</b> de las piezas del plan despachadas · ${a.tot.completas} de ${a.tot.n} casas completas ${estado}<br>
+    <small class="ayuda">${a.actual ? `Va el ${Math.round(a.ritmo * 100)} % del mes: para ir en ritmo hay que tener despachado al menos eso. ` : ''}${a.remitos} ${a.remitos === 1 ? 'remito' : 'remitos'} del mes.</small></p>
+    <div class="tabla-wrap" style="overflow-x:auto"><table class="res pcp"><thead><tr><th>Casa</th><th>Plan</th><th>Paredes despachadas</th><th>Losas despachadas</th><th>Casas completas</th><th>Avance</th></tr></thead><tbody>
+    ${a.filas.map(f => `<tr><td>${esc(f.nombre)}</td><td><b>${f.n}</b></td><td>${f.hP} de ${f.pP}</td><td>${f.hL} de ${f.pL}</td><td>${f.completas}</td><td>${barra(f.hP + f.hL, f.pP + f.pL)}<small>${pctTxt(f.hP + f.hL, f.pP + f.pL)}</small></td></tr>`).join('')}
+    <tr class="tot"><td>Total</td><td><b>${a.tot.n}</b></td><td></td><td></td><td>${a.tot.completas}</td><td>${pctTxt(a.tot.hecho, a.tot.plan)}</td></tr></tbody></table></div>
+    <p class="ayuda" style="margin:4px 0 0">Cuenta las piezas de los remitos del mes que forman parte de las casas del plan, hasta lo que pide el plan. Casa completa = salieron todas sus paredes y losas. La de 44 m² y la de 60 m² se miden juntas porque usan las mismas piezas.${a.fuera ? ` <b>${a.fuera} ${a.fuera === 1 ? 'pieza despachada' : 'piezas despachadas'} fuera del plan</b> (de casas que no están en el plan o por encima de lo planeado).` : ''}</p></details>`;
+}
 const pzTxt = n => n + (n === 1 ? ' pieza' : ' piezas');
 const gsPCP = n => n == null ? '—' : 'Gs ' + Math.round(n).toLocaleString('es-PY');
 const nPCP = (n, d = 1) => (Math.round(n * 10 ** d) / 10 ** d).toLocaleString('es-PY', { maximumFractionDigits: d });
@@ -5305,6 +5351,7 @@ function dibujarPCP() {
       ${conPlan && descargas ? '<button class="btn" type="button" id="pcp-pdf">📄 Orden de producción (PDF)</button>' : ''}
       ${conPlan ? `<button class="btn" type="button" id="pcp-enviar">${ORDEN_MES[pcpMes] ? 'Reenviar' : 'Enviar'} orden a Producción</button>` : ''}</div>
     ${ORDEN_MES[pcpMes] ? `<p class="ayuda" style="margin:-4px 0 8px">Orden de ${esc(mesTxt(pcpMes))} enviada a Producción el ${esc(fechaHora(ORDEN_MES[pcpMes].enviado && ORDEN_MES[pcpMes].enviado.at))}. Si cambiás el plan, volvé a enviarla.</p>` : ''}
+    ${conPlan ? htmlAvancePCP(c) : ''}
     <h3 style="margin:6px 0">Necesidad del mes y stock</h3>
     ${conPlan ? `<div class="tabla-wrap" style="overflow-x:auto"><table class="res pcp"><thead><tr><th>Casa</th><th>A montar</th><th>Juegos de paredes en stock</th><th>Juegos de losas en stock</th><th>Faltan paredes</th><th>Faltan losas</th></tr></thead><tbody>
       ${c.tipos.filter(x => x.n).map(x => `<tr><td>${esc(x.t.nombre)}</td><td><b>${x.n}</b></td><td>${x.kp}${x.kp < x.n && x.limP.length < 5 ? `<br><small class="ayuda">limita: ${esc(x.limP.join(', '))}</small>` : ''}</td><td>${x.kl}</td>${celda(x.faltaP)}${celda(x.faltaL)}</tr>`).join('')}
