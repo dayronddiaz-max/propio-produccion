@@ -366,6 +366,19 @@ html{background:var(--bg)}
 @media (min-width:1700px){
   main.envoltura{grid-template-columns:repeat(3,minmax(0,1fr))}
 }
+/* Ensayos de hormigón (LEMCO) */
+.ens-res{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
+.ens-res .ch{border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:13px;background:var(--surface-2)}
+.ens-res .ch b{font-size:17px;margin-right:4px}
+.ens-res .ch.bad{background:var(--bad-bg);color:var(--bad);border-color:var(--bad)}
+.ens-res .ch.lib{background:var(--lib-bg);color:var(--lib);border-color:var(--lib)}
+.ens-tabla{width:100%;border-collapse:collapse;font-size:13px}
+.ens-tabla th,.ens-tabla td{border-bottom:1px solid var(--line);padding:5px 6px;text-align:left;vertical-align:top}
+.ens-tabla th{color:var(--muted);font-weight:600}
+.ens-fila{display:grid;grid-template-columns:auto 1fr;gap:6px 10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
+.ens-fila input[type=text]{min-height:40px}
+.ens-bloque{margin:10px 0 0}
+.ens-bloque h4{margin:0 0 4px;font-size:14px}
 </style>
 
 <div class="app">
@@ -440,6 +453,9 @@ html{background:var(--bg)}
         <h3 class="sub">Control de calidad de 24 h</h3>
         <p class="ayuda">Paredes con 24 h desde el revoque y losas con 24 h desde la carga. Tocá la pieza para registrar el control (5 · Listo para izaje).</p>
         <div class="caja lista" id="cal-control"></div>
+        <h3 class="sub">Ensayos de hormigón (LEMCO)</h3>
+        <p class="ayuda">Cada mezcla genera sus probetas (1, 7 y 28 días). Acá se envían a LEMCO con su remisión, se cargan los resultados del informe y se ve la trazabilidad de cada lote: mezcla, probetas, resultado y piezas.</p>
+        <div class="caja" id="ens-box"></div>
         <h3 class="sub">Listas para izaje</h3>
         <p class="ayuda">Piezas con el control de 24 h hecho, en las dos pistas. Tocá la que sacás con el puente grúa para registrar el izaje.</p>
         <div class="caja lista" id="log-izaje"></div>
@@ -627,6 +643,7 @@ html{background:var(--bg)}
 </div>
 
 <dialog id="hoja-pieza"><div class="hoja" id="hoja-pieza-c"></div></dialog>
+<dialog id="hoja-ens"><form class="hoja" id="form-ens" method="dialog" novalidate></form></dialog>
 <dialog id="hoja-mezcla"><form class="hoja" id="form-mezcla" method="dialog">
   <h3>Registrar mezcla</h3>
   <label class="campo" for="m-receta">Receta
@@ -676,6 +693,10 @@ const PIEZAS = {
        losas: [["1-4",7.88,3.96],["2-4",7.51,3.96],["3-4",8.87,3.96]] },
   5: { nombre: 'Casa 5 · 77,6 m² 3D', corto: '77,6 m²', paredes: [], losas: [] },
 };
+// Piezas que se dejaron de fabricar (decisión del gerente: 13-3 el 30/11/2026, 12-4 el 03/12/2026). Siguen en PIEZAS por el historial
+// y porque los moldes se ubican por posición, pero no cuentan en el juego de cada casa (PCP, orden del mes, plan diario, despacho por set).
+const DISCONTINUADAS = { 3: { pared: ['13-3'] }, 4: { pared: ['12-4'] } };
+const kitDe = (casa, tipo) => ((PIEZAS[casa] || {})[tipo === 'pared' ? 'paredes' : 'losas'] || []).filter(([cod]) => !((DISCONTINUADAS[casa] || {})[tipo] || []).includes(cod));
 // Posición de cada juego según el relevamiento de planta del 27/07/2026: f = fila (0 arriba, 1 medio, 2 abajo), x y w en metros.
 const JUEGOS = {
   1: [
@@ -884,7 +905,7 @@ function resumenPaso(k, d) {
     else if (c.t === 'opc') { const o = c.o.find(x => x[0] === v); partes.push(c.r + ': ' + (o ? o[1].toLowerCase() : v)); }
     else partes.push(c.r + ' ' + num(v) + (c.u ? ' ' + c.u : ''));
   }
-  if (d.lote) partes.push('lote ' + d.lote);
+  if (d.lote) partes.push('lote ' + d.lote + probResumen(d.lote));
   if (d.adelantado) partes.push('adelantado antes de 24 h');
   if (d.tarde) partes.push('registrado después, a las ' + hora(d.registradoAt || d.at));
   if (d.nota) partes.push('obs.: ' + d.nota);
@@ -1426,6 +1447,7 @@ function opcionesSector(p, elegido, tipo) {
   return '<option value="">Elegí el sector…</option>' + grupo('pared', 'Paredes') + grupo('losa', 'Losas') + cab;
 }
 let REMITOS = [];
+let PROBETAS = [], CFG_PROB = {}, ensLote = '';
 let DEP = [];   // stock que ya estaba en el depósito antes del sistema (colección "deposito")
 const selLog = new Set();
 const puedeLog = () => puedeEscribir && algun(['logistica', 'gerente', 'unico']);
@@ -2224,7 +2246,7 @@ function textoPeso(lineas) {
 let CALC = [];
 // Sets por casa: casa completa (todas sus paredes y losas, una de cada), solo paredes o solo losas
 const setsCasa = () => Object.entries(PIEZAS).filter(([, v]) => v.paredes.length).flatMap(([casa, v]) => {
-  const par = v.paredes.map(([cod]) => keyTipo(+casa, 'pared', cod)), los = v.losas.map(([cod]) => keyTipo(+casa, 'losa', cod));
+  const par = kitDe(casa, 'pared').map(([cod]) => keyTipo(+casa, 'pared', cod)), los = kitDe(casa, 'losa').map(([cod]) => keyTipo(+casa, 'losa', cod));
   return [['completa', 'casa completa', par.concat(los)], ['paredes', 'set de paredes', par], ['losas', 'set de losas', los]]
     .map(([m, txt, ks]) => ({ id: casa + '|' + m, ks, txt: `${v.nombre} · ${txt} (${ks.length} piezas · ${fmtKg(pesoLineas(ks.map(k => ({ k, q: 1 }))).kg)})` }));
 });
@@ -2424,6 +2446,7 @@ function dibujarIzajeLog() {
 }
 // Control de calidad: piezas que esperan el control de 24 h (paredes desde el revoque, losas desde la carga)
 function dibujarControlCal() {
+  dibujarEnsayos();
   const box = $('#cal-control'); if (!box) return;
   const listas = [], esperan = [];
   for (const p of PISTAS) {
@@ -2454,6 +2477,263 @@ document.addEventListener('click', e => {
   const [p, jcod, i] = b.dataset.izar.split('|');
   cambiarPista(+p); tocarPieza(jcod, +i);
 });
+
+// ---------- Ensayos de hormigón (LEMCO): probetas, remisiones, resultados y trazabilidad por lote ----------
+// Colección "probetas": un documento por probeta, id AAMMDD-M<n>-<letra> (la letra sigue a "Mixer N-letra" de LEMCO).
+// Estados: moldeada → enviada (con el n.º de remisión FL-16 de LEMCO) → resultado (informe FL-18). Nada se borra: se anula con motivo.
+// Cada mezcla crea sus probetas solas (cantidades en "config/probetas"; por defecto 1 de 1 día, 2 de 7 y 2 de 28).
+// Vencimiento = fecha de moldeo + edad. Las roturas tipo 4, 5 y 6 no cuentan para el promedio (criterio de LEMCO).
+const PROB_CANT = { 1: 1, 7: 2, 28: 2 }, PROB_EDADES = [1, 7, 28], PROB_LETRAS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const cfgProb = () => ({
+  cant: { ...PROB_CANT, ...(CFG_PROB.cant || {}) },
+  fck: +CFG_PROB.fck || 30, minPared: +CFG_PROB.minPared || 10, minLosa: +CFG_PROB.minLosa || 12,
+});
+const probDos = n => String(n).padStart(2, '0');
+const probAA = d => String(d.getFullYear()).slice(2) + probDos(d.getMonth() + 1) + probDos(d.getDate());
+const probFecha = aa => new Date(2000 + +aa.slice(0, 2), +aa.slice(2, 4) - 1, +aa.slice(4, 6), 12);
+const probSumar = (aa, n) => { const d = probFecha(aa); d.setDate(d.getDate() + n); return probAA(d); };
+const probDif = (a, b) => Math.round((probFecha(b) - probFecha(a)) / DIA_MS);
+const probInput = aa => `20${aa.slice(0, 2)}-${aa.slice(2, 4)}-${aa.slice(4, 6)}`;
+const probDeInput = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '') ? s.slice(2, 4) + s.slice(5, 7) + s.slice(8, 10) : '';
+const probFechaTxt = aa => aa ? `${aa.slice(4, 6)}/${aa.slice(2, 4)}/20${aa.slice(0, 2)}` : '—';
+const loteDia = c => (String(c).match(/^(\d{6})/) || [])[1] || '';
+const probNombre = p => p.id;  // el código que va escrito en la probeta; el "Mixer N" de LEMCO se numera por remisión, no por día
+const probActivas = () => PROBETAS.filter(p => !p.anulada);
+const probLimpia = ({ _id, ...r }) => r;
+const probPuede = () => puedeEscribir && algun(['gerente', 'unico', 'calidad', 'produccion']);
+const probMPa = n => n.toLocaleString('es-PY', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const probNum = s => { const n = parseFloat(String(s || '').replace(',', '.')); return isFinite(n) && n > 0 ? n : null; };
+const probRompe = p => !!p.resultado && ![4, 5, 6].includes(+p.resultado.tipo);
+
+async function probCrear(lote, receta, dia, cant, extra) {
+  const c = cant || cfgProb().cant;
+  const usadas = new Set(probActivas().filter(p => p.lote === lote).map(p => p.letra));
+  const sig = () => PROB_LETRAS.split('').find(l => !usadas.has(l));
+  const trabajos = [];
+  for (const e of PROB_EDADES) for (let n = 0; n < (+c[e] || 0); n++) {
+    const letra = sig(); if (!letra) break;
+    usadas.add(letra);
+    const id = `${lote}-${letra}`;
+    trabajos.push(guardarDoc('probetas/' + id, { id, lote, letra, edad: e, dia, vence: probSumar(dia, e), receta: receta || 'H30', estado: 'moldeada', at: ahoraISO(), por: yo, ...(extra || {}) }));
+  }
+  return (await Promise.all(trabajos)).filter(Boolean).length;
+}
+
+// Piezas cargadas con un lote (moldes en curso, ciclos de los últimos 31 días y stock)
+function probPiezas(lote) {
+  const vistos = new Set(), r = [];
+  for (const p of PISTAS) {
+    const S = EP[p] || {};
+    for (const c of [...Object.values(S.moldes || {}), ...(S.ciclos || []), ...(S.stock || [])]) {
+      const cg = c && c.etapas && c.etapas.cargado; if (!cg || cg.lote !== lote) continue;
+      const k = p + '|' + c.jcod + '|' + c.i + '|' + cg.at; if (vistos.has(k)) continue; vistos.add(k);
+      let tipo = ''; try { tipo = casaTipoDe(c).tipo; } catch (_) { tipo = /^L/i.test(String(c.cod || '')) ? 'losa' : ''; }
+      r.push({ p, cod: c.cod, jcod: c.jcod, tipo, estado: c.estado || (c.enStock ? 'en stock' : 'izada') });
+    }
+  }
+  return r;
+}
+const probMedia = ps => { const v = ps.filter(probRompe).map(p => +p.resultado.mpa).filter(x => isFinite(x)); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+// Veredicto de un lote a una edad: 1 día contra el mínimo de levantamiento (pared 10, losa 12 MPa), 28 días contra el fck; 7 días es informativo
+function probVeredicto(lote, edad) {
+  const ps = probActivas().filter(p => p.lote === lote && p.edad === edad);
+  if (!ps.length) return null;
+  const c = cfgProb(), losa = probPiezas(lote).some(x => x.tipo === 'losa');
+  const min = edad === 28 ? c.fck : edad === 1 ? (losa ? c.minLosa : c.minPared) : null;
+  const con = ps.filter(p => p.resultado);
+  const base = { n: ps.length, hechas: con.length, min, media: null };
+  if (!con.length) return { ...base, est: 'pend' };
+  const media = probMedia(ps);
+  if (media === null) return { ...base, est: 'sinval' };
+  return { ...base, media, est: min === null ? 'info' : media >= min ? 'ok' : 'bajo' };
+}
+const probVTxt = v => !v ? '—' : v.est === 'pend' ? 'pendiente' : v.est === 'sinval' ? 'sin valor válido (rotura tipo 4–6)'
+  : `${probMPa(v.media)} MPa${v.est === 'ok' ? ' ✓' : v.est === 'bajo' ? ` ⚠ bajo el mínimo (${probMPa(v.min)} MPa)` : ''}${v.hechas < v.n ? ` · ${v.hechas}/${v.n} probetas` : ''}`;
+// Resumen corto para el detalle de cada pieza: "ensayos: 1 d 14,2 MPa ✓, 7 d pendiente, 28 d pendiente"
+function probResumen(lote) {
+  if (!probActivas().some(p => p.lote === lote)) return '';
+  return ' · ensayos: ' + PROB_EDADES.map(e => { const v = probVeredicto(lote, e); if (!v) return null; return e + ' d ' + (v.est === 'pend' ? 'pendiente' : v.media === null ? 'sin valor' : probMPa(v.media) + ' MPa' + (v.est === 'ok' ? ' ✓' : v.est === 'bajo' ? ' ⚠' : '')); }).filter(Boolean).join(', ');
+}
+
+function dibujarEnsayos() {
+  const box = $('#ens-box'); if (!box) return;
+  const hoyAA = AAMMDD, act = probActivas(), ok = probPuede(), adm = algun(['gerente', 'unico']);
+  const porEnviar = act.filter(p => p.estado === 'moldeada' && p.vence <= hoyAA).sort((a, b) => a.vence < b.vence ? -1 : a.vence > b.vence ? 1 : a.id < b.id ? -1 : 1);
+  const futuras = act.filter(p => p.estado === 'moldeada' && p.vence > hoyAA).sort((a, b) => a.vence < b.vence ? -1 : 1);
+  const enLab = act.filter(p => p.estado === 'enviada');
+  const demoradas = enLab.filter(p => probDif(p.vence, hoyAA) >= 2);
+  const grupos = {}; enLab.forEach(p => { const k = p.remision || 's/n'; (grupos[k] = grupos[k] || []).push(p); });
+  const lotes = [...new Set(act.map(p => p.lote))].sort().reverse();
+  const bajos = lotes.filter(l => [1, 28].some(e => { const v = probVeredicto(l, e); return v && v.est === 'bajo'; }));
+  const vencidas = porEnviar.filter(p => p.vence < hoyAA).length;
+  let h = `<div class="ens-res">
+    <span class="ch ${vencidas ? 'bad' : porEnviar.length ? 'lib' : ''}"><b>${porEnviar.length}</b>para enviar a LEMCO${vencidas ? ` (${vencidas} vencidas)` : ''}</span>
+    <span class="ch ${demoradas.length ? 'lib' : ''}"><b>${enLab.length}</b>en LEMCO sin informe${demoradas.length ? ` (${demoradas.length} con 2 días o más desde el vencimiento)` : ''}</span>
+    <span class="ch ${bajos.length ? 'bad' : ''}"><b>${bajos.length}</b>lotes bajo el mínimo</span>
+    <span class="ch"><b>${futuras.length}</b>por vencer${futuras.length ? ` (próxima: ${esc(probFechaTxt(futuras[0].vence))})` : ''}</span>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;gap:8px;margin:0 0 6px">
+    <button class="btn prim" type="button" data-ens="remision" ${ok ? '' : 'disabled'}>📦 Armar remisión para LEMCO</button>
+    <button class="btn" type="button" data-ens="nuevo" ${ok ? '' : 'disabled'}>＋ Probetas de un lote anterior</button>
+    ${adm ? '<button class="btn" type="button" data-ens="config">⚙ Cantidades y mínimos</button>' : ''}
+  </div>`;
+  if (bajos.length) h += `<p class="obs" style="margin:8px 0"><b>Resultado bajo el mínimo:</b> ${bajos.map(esc).join(', ')}. Avisá al gerente: las piezas de ese lote quedan "levantadas bajo el mínimo" hasta decidir qué hacer.</p>`;
+  h += `<div class="ens-bloque"><h4>Para enviar a LEMCO</h4>` + (porEnviar.length
+    ? `<table class="ens-tabla"><thead><tr><th>Probeta</th><th>Lote</th><th>Edad</th><th>Vence</th></tr></thead><tbody>${porEnviar.map(p => `<tr><td><b>${esc(probNombre(p))}</b></td><td>${esc(p.lote)}</td><td>${p.edad} d</td><td class="${p.vence < hoyAA ? 'obs' : ''}">${esc(probFechaTxt(p.vence))}${p.vence < hoyAA ? ' · vencida' : p.vence === hoyAA ? ' · hoy' : ''}</td></tr>`).join('')}</tbody></table>`
+    : '<p class="ayuda" style="margin:0">No hay probetas vencidas sin enviar.</p>') + '</div>';
+  h += `<div class="ens-bloque"><h4>En LEMCO, esperando informe</h4>` + (Object.keys(grupos).length
+    ? Object.entries(grupos).map(([rem, ps]) => `<div style="margin:0 0 8px"><b>Remisión ${esc(rem)}</b> · ${ps.length} ${ps.length === 1 ? 'probeta' : 'probetas'} · entregada ${esc(probFechaTxt(ps[0].enviadaDia))}
+        <button class="btn" type="button" data-ens="resultado|${esc(rem)}" ${ok ? '' : 'disabled'} style="margin-left:6px">Cargar resultados</button><br>
+        <small class="ayuda">${ps.map(p => esc(probNombre(p)) + ' (' + p.edad + ' d)').join(' · ')}</small></div>`).join('')
+    : '<p class="ayuda" style="margin:0">No hay probetas esperando informe.</p>') + '</div>';
+  if (futuras.length) h += `<details class="ens-bloque"><summary class="ayuda">Próximas roturas (${futuras.length})</summary><table class="ens-tabla"><thead><tr><th>Vence</th><th>Probeta</th><th>Edad</th></tr></thead><tbody>${futuras.slice(0, 60).map(p => `<tr><td>${esc(probFechaTxt(p.vence))}</td><td>${esc(probNombre(p))} · ${esc(p.lote)}</td><td>${p.edad} d</td></tr>`).join('')}</tbody></table></details>`;
+  // Trazabilidad por lote
+  h += `<div class="ens-bloque"><h4>Trazabilidad por lote</h4>`;
+  if (!lotes.length) h += '<p class="ayuda" style="margin:0">Todavía no hay probetas registradas. Se crean solas al registrar una mezcla.</p>';
+  else {
+    if (!lotes.includes(ensLote)) ensLote = lotes[0];
+    h += `<label class="campo" style="margin:0 0 8px">Lote<select id="ens-lote">${lotes.map(l => `<option value="${esc(l)}" ${l === ensLote ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
+    const ps = act.filter(p => p.lote === ensLote).sort((a, b) => a.letra < b.letra ? -1 : 1);
+    const pz = probPiezas(ensLote), dia = loteDia(ensLote);
+    h += `<p style="margin:0 0 6px"><b>${esc(ensLote)}</b> · mezcla del ${esc(probFechaTxt(dia))}${ps[0] ? ' · ' + esc(hora(ps[0].at)) + ' · receta ' + esc(ps[0].receta) : ''}</p>
+      <table class="ens-tabla"><thead><tr><th>Probeta</th><th>Edad</th><th>Vence</th><th>Estado</th><th>Resultado</th></tr></thead><tbody>${ps.map(p => {
+        const r = p.resultado;
+        const est = p.estado === 'moldeada' ? 'Moldeada' : p.estado === 'enviada' ? `Enviada · remisión ${esc(p.remision || '—')}` : 'Con resultado';
+        const res = r ? `<b>${probMPa(+r.mpa)} MPa</b> · rotura tipo ${esc(r.tipo)}${probRompe(p) ? '' : ' (no cuenta)'}<br><small>informe ${esc(r.informe || '—')} · ${esc(probFechaTxt(r.fechaRotura))} · ${esc(r.edadReal)} d${+r.edadReal !== p.edad ? ' (programada ' + p.edad + ' d)' : ''}</small>` : '—';
+        return `<tr><td><b>${esc(probNombre(p))}</b></td><td>${p.edad} d</td><td>${esc(probFechaTxt(p.vence))}</td><td>${est}</td><td>${res}${adm && !r ? ` <button class="btn" type="button" data-ens="anular|${esc(p.id)}" style="min-height:32px;padding:2px 8px;font-size:12px">Anular</button>` : ''}</td></tr>`;
+      }).join('')}</tbody></table>
+      <p style="margin:8px 0 2px">${PROB_EDADES.map(e => { const v = probVeredicto(ensLote, e); return v ? `<b>${e} d:</b> ${esc(probVTxt(v))}` : ''; }).filter(Boolean).join(' &nbsp;·&nbsp; ')}</p>
+      <p style="margin:6px 0 0"><b>Piezas cargadas con este lote:</b> ${pz.length ? pz.length + ' · ' + pz.slice(0, 40).map(x => `${x.tipo === 'losa' ? 'L' : 'P'}${esc(x.cod)} (P${x.p})`).join(', ') + (pz.length > 40 ? '…' : '') : '<span class="ayuda">ninguna en los últimos 31 días</span>'}</p>`;
+  }
+  box.innerHTML = h + '</div>';
+}
+
+// Diálogo genérico del módulo de ensayos
+const hojaEns = $('#hoja-ens'), formEns = $('#form-ens');
+let ensAlEnviar = null;
+function ensAbrir(titulo, cuerpo, textoOk, alEnviar) {
+  formEns.innerHTML = `<h3>${titulo}</h3>${cuerpo}<div class="acciones"><button class="btn" type="button" data-ens-cancelar>Cancelar</button><button class="btn prim" type="submit" id="ens-ok">${textoOk}</button></div>`;
+  ensAlEnviar = alEnviar; hojaEns.showModal();
+}
+formEns.addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = ensAlEnviar; if (!f) return;
+  const b = $('#ens-ok'); b.disabled = true;
+  let cerrar = true;
+  try { cerrar = await f(); } catch (er) { toast('No se pudo guardar. Probá de nuevo.'); cerrar = false; }
+  if (cerrar === false) { b.disabled = false; return; }
+  hojaEns.close();
+});
+formEns.addEventListener('click', e => { if (e.target.closest('[data-ens-cancelar]')) hojaEns.close(); });
+
+function ensRemision() {
+  const pend = probActivas().filter(p => p.estado === 'moldeada').sort((a, b) => a.vence < b.vence ? -1 : a.vence > b.vence ? 1 : a.id < b.id ? -1 : 1);
+  if (!pend.length) return toast('No hay probetas sin enviar');
+  const filas = pend.map(p => `<label class="ens-fila"><input type="checkbox" name="ens-p" value="${esc(p.id)}" ${p.vence <= AAMMDD ? 'checked' : ''}><span>${esc(probNombre(p))} · lote ${esc(p.lote)} · ${p.edad} d · vence ${esc(probFechaTxt(p.vence))}</span></label>`).join('');
+  ensAbrir('Remisión a LEMCO (FL-16)', `<p class="ayuda">Marcá las probetas que llevás hoy al laboratorio (ya vienen marcadas las vencidas) y anotá el número del impreso de LEMCO.</p>
+    <label class="campo">N° de remisión<input id="ens-nro" type="text" inputmode="numeric" autocomplete="off" placeholder="Ej.: 0003753"></label>
+    <label class="campo">Fecha de entrega<input id="ens-fecha" type="date" value="${probInput(AAMMDD)}"></label>
+    <div style="max-height:38vh;overflow:auto">${filas}</div>`, 'Marcar como enviadas', async () => {
+    const nro = $('#ens-nro').value.trim(), fecha = probDeInput($('#ens-fecha').value);
+    const ids = [...formEns.querySelectorAll('input[name=ens-p]:checked')].map(x => x.value);
+    if (!nro) { toast('Falta el número de remisión'); return false; }
+    if (!fecha) { toast('Falta la fecha de entrega'); return false; }
+    if (!ids.length) { toast('Marcá al menos una probeta'); return false; }
+    const r = await Promise.all(ids.map(id => { const p = PROBETAS.find(x => x.id === id); return p ? guardarDoc('probetas/' + id, { ...probLimpia(p), estado: 'enviada', remision: nro, enviadaDia: fecha, enviadaAt: ahoraISO(), enviadaPor: yo }) : false; }));
+    const n = r.filter(Boolean).length;
+    if (!n) return false;
+    toast(`Remisión ${nro}: ${n} ${n === 1 ? 'probeta enviada' : 'probetas enviadas'}`);
+    registrar(`Remisión a LEMCO ${nro} · ${n} ${n === 1 ? 'probeta' : 'probetas'}`);
+  });
+}
+function ensResultados(rem) {
+  const ps = probActivas().filter(p => p.estado === 'enviada' && (p.remision || 's/n') === rem).sort((a, b) => a.id < b.id ? -1 : 1);
+  if (!ps.length) return toast('Esa remisión ya no tiene probetas pendientes');
+  const filas = ps.map(p => `<div class="ens-fila"><span><b>${esc(probNombre(p))}</b><br><small class="ayuda">${p.edad} d · lote ${esc(p.lote)}</small></span>
+    <span style="display:flex;gap:6px"><input type="text" inputmode="decimal" autocomplete="off" placeholder="MPa" aria-label="MPa de ${esc(probNombre(p))}" data-ens-mpa="${esc(p.id)}" style="width:90px">
+    <select aria-label="Tipo de rotura de ${esc(probNombre(p))}" data-ens-tipo="${esc(p.id)}">${[1, 2, 3, 4, 5, 6].map(t => `<option value="${t}">Tipo ${t}</option>`).join('')}</select></span></div>`).join('');
+  ensAbrir(`Resultados · remisión ${esc(rem)}`, `<p class="ayuda">Cargá lo que dice el informe de LEMCO (FL-18). Dejá en blanco las probetas que todavía no tienen resultado. Las roturas tipo 4, 5 y 6 se guardan pero no cuentan para el promedio.</p>
+    <label class="campo">N° de informe<input id="ens-inf" type="text" autocomplete="off" placeholder="Ej.: AAF-123"></label>
+    <label class="campo">Fecha de rotura<input id="ens-rot" type="date" value="${probInput(AAMMDD)}"></label>
+    <div style="max-height:40vh;overflow:auto">${filas}</div>`, 'Guardar resultados', async () => {
+    const inf = $('#ens-inf').value.trim(), rot = probDeInput($('#ens-rot').value);
+    if (!inf) { toast('Falta el número de informe'); return false; }
+    if (!rot) { toast('Falta la fecha de rotura'); return false; }
+    const cargas = [];
+    for (const p of ps) {
+      const txt = formEns.querySelector(`[data-ens-mpa="${p.id}"]`).value.trim(); if (!txt) continue;
+      const mpa = probNum(txt); if (mpa === null) { toast(`MPa no válido en ${probNombre(p)}`); return false; }
+      cargas.push({ p, mpa, tipo: +formEns.querySelector(`[data-ens-tipo="${p.id}"]`).value });
+    }
+    if (!cargas.length) { toast('Cargá al menos un resultado'); return false; }
+    const r = await Promise.all(cargas.map(({ p, mpa, tipo }) => guardarDoc('probetas/' + p.id, { ...probLimpia(p), estado: 'resultado', resultado: { mpa, tipo, informe: inf, fechaRotura: rot, edadReal: probDif(p.dia, rot), at: ahoraISO(), por: yo } })));
+    const n = r.filter(Boolean).length;
+    if (!n) return false;
+    toast(`${n} ${n === 1 ? 'resultado guardado' : 'resultados guardados'}`);
+    registrar(`Resultados LEMCO · informe ${inf} · remisión ${rem} · ${n} ${n === 1 ? 'probeta' : 'probetas'}`);
+    ensLote = cargas[0].p.lote;
+  });
+}
+function ensNuevoLote() {
+  const c = cfgProb().cant;
+  ensAbrir('Probetas de un lote anterior', `<p class="ayuda">Para lotes que se moldearon antes de que el sistema creara las probetas solas. Escribí el lote como en la app (AAMMDD-M<i>n</i>, por ejemplo 261112-M1).</p>
+    <label class="campo">Lote<input id="ens-l" type="text" autocomplete="off" placeholder="261112-M1"></label>
+    <label class="campo">Probetas de 1 día<input id="ens-c1" type="number" min="0" max="10" value="${+c[1] || 0}" inputmode="numeric"></label>
+    <label class="campo">Probetas de 7 días<input id="ens-c7" type="number" min="0" max="10" value="${+c[7] || 0}" inputmode="numeric"></label>
+    <label class="campo">Probetas de 28 días<input id="ens-c28" type="number" min="0" max="10" value="${+c[28] || 0}" inputmode="numeric"></label>
+    <label class="campo">Ya enviadas a LEMCO · N° de remisión (opcional)<input id="ens-r" type="text" autocomplete="off" placeholder="Ej.: 0003753"></label>
+    <label class="campo">Fecha de entrega (si ya se enviaron)<input id="ens-f" type="date" value="${probInput(AAMMDD)}"></label>`, 'Crear probetas', async () => {
+    const lote = $('#ens-l').value.trim().toUpperCase();
+    if (!/^\d{6}(-[A-Z0-9]+)*-M\d+$/.test(lote)) { toast('El lote tiene que ser como 261112-M1'); return false; }
+    const dia = loteDia(lote);
+    if (isNaN(probFecha(dia))) { toast('La fecha del lote no es válida'); return false; }
+    const cant = { 1: +$('#ens-c1').value || 0, 7: +$('#ens-c7').value || 0, 28: +$('#ens-c28').value || 0 };
+    if (!cant[1] && !cant[7] && !cant[28]) { toast('Indicá cuántas probetas hay'); return false; }
+    const rem = $('#ens-r').value.trim(), ent = probDeInput($('#ens-f').value);
+    if (rem && !ent) { toast('Falta la fecha de entrega'); return false; }
+    const n = await probCrear(lote, 'H30', dia, cant, rem ? { estado: 'enviada', remision: rem, enviadaDia: ent, enviadaAt: ahoraISO(), enviadaPor: yo, cargaManual: true } : { cargaManual: true });
+    if (!n) return false;
+    toast(`${n} ${n === 1 ? 'probeta creada' : 'probetas creadas'} para ${lote}`);
+    registrar(`Probetas cargadas a mano · lote ${lote} · ${n}${rem ? ' · remisión ' + rem : ''}`);
+    ensLote = lote;
+  });
+}
+function ensAnular(id) {
+  const p = PROBETAS.find(x => x.id === id); if (!p) return;
+  ensAbrir(`Anular ${esc(probNombre(p))} (lote ${esc(p.lote)})`, `<p class="ayuda">La probeta no se borra: queda anulada con el motivo y deja de contar.</p>
+    <label class="campo">Motivo<input id="ens-mot" type="text" autocomplete="off" placeholder="Ej.: se rompió al desmoldar"></label>`, 'Anular probeta', async () => {
+    const motivo = $('#ens-mot').value.trim();
+    if (!motivo) { toast('Escribí el motivo'); return false; }
+    if (!await guardarDoc('probetas/' + id, { ...probLimpia(p), anulada: { motivo, por: yo, at: ahoraISO() } })) return false;
+    registrar(`Probeta anulada ${probNombre(p)} · lote ${p.lote} · ${motivo}`);
+  });
+}
+function ensConfig() {
+  const c = cfgProb();
+  ensAbrir('Probetas: cantidades y mínimos', `<p class="ayuda">Las cantidades se usan al registrar cada mezcla nueva. Los mínimos se comparan con el promedio de cada lote.</p>
+    <label class="campo">Probetas de 1 día por mezcla<input id="ens-k1" type="number" min="0" max="10" value="${+c.cant[1] || 0}" inputmode="numeric"></label>
+    <label class="campo">Probetas de 7 días por mezcla<input id="ens-k7" type="number" min="0" max="10" value="${+c.cant[7] || 0}" inputmode="numeric"></label>
+    <label class="campo">Probetas de 28 días por mezcla<input id="ens-k28" type="number" min="0" max="10" value="${+c.cant[28] || 0}" inputmode="numeric"></label>
+    <label class="campo">Resistencia a 28 días, fck (MPa)<input id="ens-fck" type="text" inputmode="decimal" value="${c.fck}"></label>
+    <label class="campo">Mínimo a 1 día para levantar paredes (MPa)<input id="ens-mp" type="text" inputmode="decimal" value="${c.minPared}"></label>
+    <label class="campo">Mínimo a 1 día para losas (MPa, a confirmar)<input id="ens-ml" type="text" inputmode="decimal" value="${c.minLosa}"></label>`, 'Guardar', async () => {
+    const fck = probNum($('#ens-fck').value), mp = probNum($('#ens-mp').value), ml = probNum($('#ens-ml').value);
+    if (!fck || !mp || !ml) { toast('Revisá los valores de MPa'); return false; }
+    const cant = { 1: +$('#ens-k1').value || 0, 7: +$('#ens-k7').value || 0, 28: +$('#ens-k28').value || 0 };
+    if (!await guardarDoc('config/probetas', { cant, fck, minPared: mp, minLosa: ml })) return false;
+    toast('Configuración de probetas guardada');
+  });
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-ens]'); if (!b || b.disabled) return;
+  const [acc, arg] = b.dataset.ens.split('|');
+  if (acc === 'remision') ensRemision();
+  else if (acc === 'resultado') ensResultados(arg);
+  else if (acc === 'nuevo') ensNuevoLote();
+  else if (acc === 'anular') ensAnular(arg);
+  else if (acc === 'config') ensConfig();
+});
+document.addEventListener('change', e => { if (e.target.id === 'ens-lote') { ensLote = e.target.value; dibujarEnsayos(); } });
 
 // ---------- Roles por cuenta: los asigna el gerente (dueño de la página) ----------
 let ROLES = {}, USUARIOS = [];
@@ -2531,6 +2811,8 @@ const idHerr = () => 'H' + Date.now().toString(36) + Math.random().toString(36).
 const fechaHora = iso => iso ? new Date(iso).toLocaleDateString('es-PY', { day: 'numeric', month: 'short' }) + ' ' + hora(iso) : '';
 function dibujarHerramientas() {
   const box = $('#herr-box'); if (!box) return;
+  const abiertos = new Set([...box.querySelectorAll('details.herr-tipo[open]')].map(d => d.dataset.tipo));
+  setTimeout(() => box.querySelectorAll('details.herr-tipo').forEach(d => { if (abiertos.has(d.dataset.tipo)) d.open = true; }));
   const pe = puedeHerr();
   const act = HERR.filter(h => h.estado !== 'baja').sort((a, b) => String(a.nombre).localeCompare(String(b.nombre), 'es'));
   const prest = act.filter(h => h.estado === 'prestada').sort((a, b) => (a.desde < b.desde ? -1 : 1));
@@ -2545,11 +2827,43 @@ function dibujarHerramientas() {
     + (atr.length ? `<p class="aviso" style="margin-top:10px">⚠ <b>${atr.length} sin devolver de días anteriores:</b> ${atr.map(h => esc(h.nombre + ' (' + (h.tiene || '?') + ')')).join(', ')}.</p>` : '')
     + (pe ? '<div class="previo-botones" style="margin:10px 0"><button class="btn prim" type="button" id="herr-lote">📋 Cargar inventario de herramientas</button><button class="btn" type="button" id="herr-nueva">+ Nueva herramienta</button></div>' : '')
     + (!act.length ? '<p class="ayuda" style="margin:10px 0 0">Todavía no hay herramientas cargadas.' + (pe ? ' Empezá con "+ Nueva herramienta".' : '') + '</p>' : '')
-    + (prest.length ? `<h3 class="sub">Prestadas</h3><div class="lista">${prest.map(fila).join('')}</div>` : '')
+    + (act.length ? `<div class="seg" role="group" aria-label="Ver herramientas" style="margin:10px 0 0"><button type="button" data-herr-vista="tipo" aria-pressed="${herrVista === 'tipo'}">Por tipo</button><button type="button" data-herr-vista="estado" aria-pressed="${herrVista === 'estado'}">Por estado</button></div>` : '')
+    + (herrVista === 'tipo' ? herrPorTipo(act, fila) : (prest.length ? `<h3 class="sub">Prestadas</h3><div class="lista">${prest.map(fila).join('')}</div>` : '')
     + (rep.length ? `<h3 class="sub">A reparar</h3><div class="lista">${rep.map(fila).join('')}</div>` : '')
     + (rotas.length ? `<h3 class="sub">Rotas</h3><div class="lista">${rotas.map(fila).join('')}</div>` : '')
-    + (disp.length ? `<h3 class="sub">Disponibles</h3><div class="lista">${disp.map(fila).join('')}</div>` : '')
+    + (disp.length ? `<h3 class="sub">Disponibles</h3><div class="lista">${disp.map(fila).join('')}</div>` : ''))
     + (HERR_MOV.length ? `<details style="margin-top:12px"><summary class="ayuda">Últimos movimientos</summary><ul class="actividad" style="margin-top:6px">${HERR_MOV.slice(0, 20).map(m => `<li><span class="h">${esc(fechaHora(m.at))}</span> ${esc(m.nombre || '')} · ${esc(movTxt(m))}${m.nota ? ' · ' + esc(m.nota) : ''} <small class="ayuda">(${esc(quien(m.por))})</small></li>`).join('')}</ul></details>` : '');
+}
+// Vista "Por tipo" (pedido del gerente 26/11/2026): agrupa las unidades por tipo con sus totales.
+// Tipo = el renglón del catálogo (cat) o, si se cargó a mano, el nombre sin el número de unidad ("Carretilla 2" → "Carretilla").
+let herrVista = (() => { try { return localStorage.getItem('propio-herr-vista') || 'tipo'; } catch (_) { return 'tipo'; } })();
+const herrTipo = h => {
+  if (h.cat) { const c = HERR_CATALOGO.find(x => x[0] === h.cat); return { k: 'c' + h.cat, cod: h.cat, nom: c ? c[1] : String(h.nombre).replace(/\s*\(\d+\)$/, '') }; }
+  const nom = String(h.nombre || '').replace(/\s*\(\d+\)$/, '').replace(/\s+\d+$/, '').trim() || 'Sin nombre';
+  return { k: 'n' + nom.toLowerCase(), cod: '', nom };
+};
+const herrCuenta = hs => {
+  const n = { tot: hs.length, disp: 0, prest: 0, rep: 0, roto: 0, atr: 0 };
+  for (const h of hs) { if (h.estado === 'prestada') { n.prest++; if (herrAtrasada(h)) n.atr++; } else n[{ bueno: 'disp', areparar: 'rep', roto: 'roto' }[condHerr(h)] || 'disp']++; }
+  return n;
+};
+function herrPorTipo(act, fila) {
+  const g = new Map();
+  for (const h of act) { const t = herrTipo(h); if (!g.has(t.k)) g.set(t.k, { ...t, hs: [] }); g.get(t.k).hs.push(h); }
+  const tipos = [...g.values()].sort((a, b) => (a.cod && b.cod ? +a.cod - +b.cod : a.cod ? -1 : b.cod ? 1 : a.nom.localeCompare(b.nom, 'es')));
+  const col = 'display:grid;grid-template-columns:minmax(0,1fr) repeat(5,2.6em);gap:4px;align-items:center';
+  const num = (v, cls) => `<span style="text-align:center" class="${v && cls ? cls : ''}">${v || '·'}</span>`;
+  const celdas = n => `<b style="text-align:center">${n.tot}</b>${num(n.disp, '')}${num(n.prest, n.atr ? 'obs' : '')}${num(n.rep, 'obs')}${num(n.roto, 'obs')}`;
+  const T = herrCuenta(act);
+  return `<h3 class="sub">Por tipo <small>${tipos.length} ${tipos.length === 1 ? 'tipo' : 'tipos'} · ${act.length} ${act.length === 1 ? 'unidad' : 'unidades'}</small></h3>
+    <p class="ayuda" style="margin:0 0 6px">Tocá un tipo para ver sus unidades y prestarlas o devolverlas.</p>
+    <div style="${col};padding:0 6px 4px"><small class="ayuda">Tipo</small><small class="ayuda" style="text-align:center">Total</small><small class="ayuda" style="text-align:center">Disp.</small><small class="ayuda" style="text-align:center">Prest.</small><small class="ayuda" style="text-align:center">A rep.</small><small class="ayuda" style="text-align:center">Rotas</small></div>
+    <div style="display:grid;gap:2px">${tipos.map(t => {
+      const n = herrCuenta(t.hs), hs = t.hs.slice().sort((a, b) => String(a.codigo || a.nombre).localeCompare(String(b.codigo || b.nombre), 'es', { numeric: true }));
+      return `<details class="herr-tipo" data-tipo="${esc(t.k)}" style="border-top:1px solid var(--line);padding:6px"><summary style="${col};cursor:pointer;list-style:none;row-gap:2px"><span style="grid-column:1/-1">▸${t.cod ? `<b>${esc(t.cod)}</b> · ` : ''}${esc(t.nom)}${n.atr ? ' <small class="etq bad">sin devolver</small>' : ''}</span><span></span>${celdas(n)}</summary>
+        <div class="lista" style="margin-top:6px">${hs.map(fila).join('')}</div></details>`;
+    }).join('')}
+    <div class="herr-total" style="${col};border-top:2px solid var(--line);padding:6px"><b>Total</b>${celdas(T)}</div></div>`;
 }
 async function movHerr(h, cambio, mov) {
   const at = ahoraISO();
@@ -2704,6 +3018,8 @@ function abrirHerr(id) {
 document.addEventListener('click', e => {
   if (e.target.closest('#herr-nueva')) return abrirHerr(null);
   if (e.target.closest('#herr-lote')) return abrirHerrLote();
+  const v = e.target.closest('[data-herr-vista]');
+  if (v) { herrVista = v.dataset.herrVista; try { localStorage.setItem('propio-herr-vista', herrVista); } catch (_) { /* solo comodidad */ } return dibujarHerramientas(); }
   const b = e.target.closest('[data-herr]'); if (b) abrirHerr(b.dataset.herr);
 });
 
@@ -3064,6 +3380,114 @@ function abrirConteoCem(tipo) {
   };
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-cem]'); if (b && !b.disabled) abrirConteoCem(b.dataset.cem); });
+// Conteo manual de arena y piedra triturada al inicio y al cierre (pedido del gerente 01/12/2026): están al aire libre y el pesaje
+// no es exacto, así que se estiman en m³ y se pasan a kg con el peso por m³. Un documento por día:
+// conteo_aridos/AAMMDD { dia, arena: { inicio, fin }, piedra: { inicio, fin } }. Aviso de pedido cuando lo que queda alcanza para
+// menos de CFG_MAT.avisoDias días (1 día de entrega + 2 de margen = 3).
+let CONT_ARI = {};
+const ARIDOS = [{ id: 'arena', nombre: 'Arena' }, { id: 'piedra', nombre: 'Piedra triturada' }];
+const DENS_BASE = { arena: 1600, piedra: 1500 };
+const densDe = mat => +(((CFG_MAT.densidad || {})[mat]) || DENS_BASE[mat]);
+const avisoDias = () => +(CFG_MAT.avisoDias || 3);
+const m3De = (kg, mat) => Math.round(kg / densDe(mat) * 10) / 10;
+function resumenAriDia(dia, mat) {
+  let con = 0, ing = 0;
+  for (const mv of MAT_MOV) {
+    if (mv.anulado || mv.dia !== dia || mv.tipo === 'ajuste') continue;
+    const ef = efectoMov(mv, 'general'); if (!ef) continue;
+    for (const l of mv.lineas || []) if (l.mat === mat) { if (ef > 0) ing += l.cantidad; else con += l.cantidad; }
+  }
+  const c = (CONT_ARI[dia] || {})[mat] || {}, ini = c.inicio || null, fin = c.fin || null;
+  const real = ini && fin ? ini.kg + ing - fin.kg : null;
+  return { con, ing, ini, fin, real, dif: real == null ? null : real - con };
+}
+// Consumo diario para el aviso: promedio del consumo REAL (inicio + ingresos − cierre) de los días contados en la última semana;
+// si todavía no hay días contados completos, el consumo que descontó el sistema en 7 días ÷ 7.
+function consumoDiarioAri(mat, st) {
+  const d7 = Date.now() - 7 * DIA_MS;
+  const reales = Object.keys(CONT_ARI).filter(d => d !== AAMMDD || ((CONT_ARI[d] || {})[mat] || {}).fin)
+    .map(d => resumenAriDia(d, mat)).filter(x => x.real != null && x.real >= 0 && Date.parse(x.fin.at) >= d7);
+  if (reales.length) return { kg: reales.reduce((a, x) => a + x.real, 0) / reales.length, base: `consumo real de ${reales.length} ${reales.length === 1 ? 'día contado' : 'días contados'}` };
+  const g = (st || stockMat('general'))[mat];
+  return { kg: g ? g.con7 / 7 : 0, base: 'consumo del sistema, últimos 7 días' };
+}
+function avisosPedidoAri() {
+  const st = stockMat('general'), out = [];
+  for (const a of ARIDOS) {
+    const hay = st[a.id] ? st[a.id].hay : 0, c = consumoDiarioAri(a.id, st);
+    if (!(c.kg > 0)) continue;
+    const dias = hay / c.kg;
+    if (dias < avisoDias()) out.push({ ...a, hay, dias, c });
+  }
+  return out;
+}
+function htmlConteoAri() {
+  if (matDep !== 'general' || !(soyDueno || algun(['deposito', 'gerente', 'unico', 'logistica']))) return '';
+  const pc = puedeContarCem(), st = stockMat('general');
+  const fila = (mat, t, tit, x) => `<div class="cc-fila"><span><b>${tit}</b>: ${x ? `<b>${fmtN(x.m3)} m³</b> <small class="ayuda">(${fmtN(x.kg)} kg) · ${esc(hora(x.at))} · ${esc(quien(x.por))}${x.nota ? ' · ' + esc(x.nota) : ''}</small>` : '<span class="ayuda">sin cargar</span>'}</span>
+    ${pc ? `<button class="btn ${x ? '' : 'prim'}" type="button" data-ari="${mat}|${t}">${x ? 'Corregir' : 'Cargar'}</button>` : ''}</div>`;
+  const avisos = avisosPedidoAri();
+  const bloques = ARIDOS.map(a => {
+    const r = resumenAriDia(AAMMDD, a.id), hay = st[a.id] ? st[a.id].hay : 0, c = consumoDiarioAri(a.id, st);
+    const cob = c.kg > 0 ? `alcanza para <b>${fmtN(hay / c.kg)} días</b> <small class="ayuda">(${fmtN(m3De(c.kg, a.id))} m³ por día, ${esc(c.base)})</small>` : '<span class="ayuda">sin consumo registrado para calcular los días</span>';
+    const res = r.real != null ? `<p class="cc-res"><b>Consumo real de hoy:</b> ${fmtN(m3De(r.real, a.id))} m³ · <b>sistema (mezclas y salidas):</b> ${fmtN(m3De(r.con, a.id))} m³ · <b>diferencia:</b> ${sgn(m3De(r.dif, a.id))} m³${r.ing ? ` <small class="ayuda">(entraron ${fmtN(m3De(r.ing, a.id))} m³)</small>` : ''}</p>` : '';
+    return `<p style="margin:8px 0 2px"><b>${a.nombre}</b> · en el sistema ${fmtN(m3De(hay, a.id))} m³ · ${cob}</p>${fila(a.id, 'inicio', 'Inicio', r.ini)}${fila(a.id, 'fin', 'Cierre', r.fin)}${res}`;
+  }).join('');
+  const av = avisos.map(a => `<p class="aviso" style="margin:6px 0 0">⚠️ <b>Hacer pedido de ${a.nombre.toLowerCase()}</b>: quedan unos ${fmtN(m3De(a.hay, a.id))} m³ y alcanzan para ${a.dias < 0 ? '0' : fmtN(a.dias)} ${Math.round(a.dias * 10) / 10 === 1 ? 'día' : 'días'} (se avisa con menos de ${avisoDias()}: 1 de entrega + margen).</p>`).join('');
+  const dias = Object.keys(CONT_ARI).sort().reverse().slice(0, 7);
+  const tabla = dias.length ? `<details style="margin-top:8px"><summary class="ayuda">Últimos días</summary><div class="tabla-wrap" style="overflow-x:auto"><table class="res"><thead><tr><th>Día</th><th>Material</th><th>Inicio</th><th>Cierre</th><th>Real</th><th>Sistema</th><th>Dif.</th></tr></thead><tbody>${dias.flatMap(d => ARIDOS.map(a => { const x = resumenAriDia(d, a.id); if (!x.ini && !x.fin) return ''; const f = v => fmtN(m3De(v, a.id)); return `<tr><td>${esc(fechaTxt(d))}</td><td>${a.nombre}</td><td>${x.ini ? fmtN(x.ini.m3) : '—'}</td><td>${x.fin ? fmtN(x.fin.m3) : '—'}</td><td>${x.real != null ? f(x.real) : '—'}</td><td>${f(x.con)}</td><td>${x.dif != null ? sgn(m3De(x.dif, a.id)) : '—'}</td></tr>`; })).join('')}</tbody></table></div><p class="ayuda" style="margin:4px 0 0">En m³. Dif. = real − sistema: si es positiva, se usó más de lo que descontaron las mezclas y salidas.</p></details>` : '';
+  const conf = soyDueno ? `<p class="ayuda" style="margin:6px 0 0">Peso usado: arena ${fmtN(densDe('arena'))} kg/m³ · triturada ${fmtN(densDe('piedra'))} kg/m³ · aviso con menos de ${avisoDias()} días. <button class="btn" type="button" data-ari="config" style="padding:2px 8px">Cambiar</button></p>` : '';
+  return `<div class="caja" style="margin-bottom:10px"><h4 style="margin:0 0 2px">Arena y triturada · conteo del día</h4><p class="ayuda" style="margin:0">Estimá los m³ de cada montón al empezar y al terminar la jornada. El sistema ajusta el stock y avisa cuándo hay que pedir.</p>${av}${bloques}${tabla}${conf}</div>`;
+}
+function abrirConteoAri(mat, tipo) {
+  const a = ARIDOS.find(x => x.id === mat), tit = tipo === 'inicio' ? 'inicio de la jornada' : 'cierre de la jornada';
+  const prev = ((CONT_ARI[AAMMDD] || {})[mat] || {})[tipo], hay = stockMat('general')[mat].hay, dens = densDe(mat);
+  $('#hoja-pieza-c').innerHTML = `<h3>${a.nombre} · ${tit}</h3>
+    <p class="ayuda" style="margin:0">Estimá los m³ que hay ahora en la playa (sumá todos los montones). El sistema tiene <b>${fmtN(m3De(hay, mat))} m³</b> (${fmtN(hay)} kg, a ${fmtN(dens)} kg/m³).</p>
+    ${prev ? `<p class="aviso" style="margin:0">Ya hay un conteo de ${tit}: ${fmtN(prev.m3)} m³. Si guardás, se reemplaza.</p>` : ''}
+    <label class="campo">m³ estimados<input id="ca-q" type="text" inputmode="decimal" autocomplete="off" placeholder="Ej.: 12,5"></label>
+    <p class="ayuda" id="ca-dif" style="margin:0"></p>
+    <label class="campo">Nota (opcional)<input id="ca-nota" autocomplete="off" placeholder="Ej.: 2 montones, uno grande"></label>
+    <label class="op"><input type="checkbox" id="ca-ajuste" checked> Ajustar el stock del sistema a lo contado</label>
+    <div class="acciones"><button class="btn" type="button" id="lg-cancelar">Cancelar</button><button class="btn prim" type="button" id="lg-ok">Guardar conteo</button></div>`;
+  const dlg = $('#hoja-pieza'); dlg.showModal();
+  $('#lg-cancelar').onclick = () => dlg.close();
+  $('#ca-q').oninput = () => { const q = leerNum($('#ca-q').value); $('#ca-dif').textContent = $('#ca-q').value.trim() && isFinite(q) ? 'Diferencia con el sistema: ' + sgn(Math.round((q - hay / dens) * 10) / 10) + ' m³' : ''; };
+  $('#lg-ok').onclick = async () => {
+    const txt = $('#ca-q').value.trim(), q = leerNum(txt);
+    if (!txt || !isFinite(q) || q < 0) { $('#ca-q').focus(); return toast('Poné cuántos m³ estimaste'); }
+    const kg = Math.round(q * dens), nota = $('#ca-nota').value.trim() || null, at = ahoraISO(), d = Math.round((kg - hay) * 1000) / 1000;
+    const g = $('#lg-ok'); g.disabled = true; g.textContent = 'Guardando…';
+    const reg = { m3: q, kg, densidad: dens, sistema: hay, at, por: yo, nota, ajustado: false };
+    if ($('#ca-ajuste').checked && d) {
+      const ok = await guardarDoc('materiales_mov/A-' + AAMMDD + '-' + Date.now().toString(36), { tipo: 'ajuste', dep: 'general', dia: AAMMDD, at, por: yo, lineas: [{ mat, cantidad: d, contado: kg, sistema: hay, detalle: fmtN(q) + ' m³ estimados a ' + fmtN(dens) + ' kg/m³ (conteo de ' + tit + ')' }], nota: 'Conteo de ' + a.nombre.toLowerCase() + ' al ' + tit + (nota ? ' · ' + nota : '') });
+      if (!ok) { g.disabled = false; g.textContent = 'Guardar conteo'; return; }
+      reg.ajustado = true; reg.ajuste = d;
+    }
+    const dia = CONT_ARI[AAMMDD] || {};
+    if (!(await guardarDoc('conteo_aridos/' + AAMMDD, { ...dia, dia: AAMMDD, [mat]: { ...(dia[mat] || {}), [tipo]: reg } }))) { g.disabled = false; g.textContent = 'Guardar conteo'; return; }
+    dlg.close(); toast('Conteo de ' + a.nombre.toLowerCase() + ' guardado');
+    registrarLog('Conteo de ' + a.nombre.toLowerCase() + ' · ' + tit + ' · ' + fmtN(q) + ' m³' + (d ? ' · diferencia ' + sgn(Math.round(d / dens * 10) / 10) + ' m³' + (reg.ajustado ? ' (stock ajustado)' : '') : ''));
+    dibujar();
+  };
+}
+function abrirConfigAri() {
+  $('#hoja-pieza-c').innerHTML = `<h3>Arena y triturada · configuración</h3>
+    <label class="campo">Arena: kg por m³<input id="cf-da" type="text" inputmode="decimal" value="${fmtN(densDe('arena'))}"></label>
+    <label class="campo">Piedra triturada: kg por m³<input id="cf-dp" type="text" inputmode="decimal" value="${fmtN(densDe('piedra'))}"></label>
+    <label class="campo">Avisar el pedido cuando alcance para menos de (días)<input id="cf-av" type="text" inputmode="decimal" value="${fmtN(avisoDias())}"></label>
+    <p class="ayuda" style="margin:0">El proveedor tarda 1 día: con 3 días hay 2 de margen.</p>
+    <div class="acciones"><button class="btn" type="button" id="lg-cancelar">Cancelar</button><button class="btn prim" type="button" id="lg-ok">Guardar</button></div>`;
+  const dlg = $('#hoja-pieza'); dlg.showModal();
+  $('#lg-cancelar').onclick = () => dlg.close();
+  $('#lg-ok').onclick = async () => {
+    const da = leerNum($('#cf-da').value), dp = leerNum($('#cf-dp').value), av = leerNum($('#cf-av').value);
+    if (!(da > 500 && da < 3000) || !(dp > 500 && dp < 3000)) return toast('El peso por m³ tiene que estar entre 500 y 3.000 kg');
+    if (!(av > 0 && av < 60)) return toast('Poné los días de aviso (ej.: 3)');
+    if (await guardarDoc('config/materiales', { ...CFG_MAT, densidad: { ...(CFG_MAT.densidad || {}), arena: da, piedra: dp }, avisoDias: av })) { dlg.close(); toast('Configuración guardada'); dibujar(); }
+  };
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-ari]'); if (!b || b.disabled) return; if (b.dataset.ari === 'config') return abrirConfigAri(); const [m, t] = b.dataset.ari.split('|'); abrirConteoAri(m, t); });
 const MATERIALES_BASE = [
   { id: 'cemento', nombre: 'Cemento', unidad: 'kg' }, { id: 'arena', nombre: 'Arena', unidad: 'kg' },
   { id: 'piedra', nombre: 'Piedra triturada', unidad: 'kg' }, { id: 'aditivo', nombre: 'Aditivo', unidad: 'l' },
@@ -3193,7 +3617,7 @@ function dibujarMateriales() {
       <div class="tabla-wrap" style="overflow-x:auto"><table class="res"><thead><tr><th>Proveedor</th><th>Material</th><th>Ingresó</th><th>Usado</th><th>En stock</th><th>Entregas</th><th>Con observación</th></tr></thead><tbody>${filas.join('')}</tbody></table></div>`;
   }
   const movs = [...MAT_MOV].filter(mv => tocaDep(mv, matDep) && (verStock ? true : mv.dia === AAMMDD && mv.tipo !== 'consumo')).sort((a, b) => a.at < b.at ? 1 : -1).slice(0, verStock ? 20 : 10);
-  box.innerHTML = bot + htmlConteoCem() + cuerpo + `<h4 style="margin:12px 0 4px">Últimos movimientos</h4>` + (movs.length ? movs.map(mv => `<div class="caja remito" style="margin-top:6px">${textoMov(mv, fifo.usoMov[mv._id])}
+  box.innerHTML = bot + htmlConteoCem() + htmlConteoAri() + cuerpo + `<h4 style="margin:12px 0 4px">Últimos movimientos</h4>` + (movs.length ? movs.map(mv => `<div class="caja remito" style="margin-top:6px">${textoMov(mv, fifo.usoMov[mv._id])}
       ${!mv.anulado && mv.tipo === 'ingreso' && puedeEscribir ? `<br><button class="btn" type="button" data-mat="calidad" data-mid="${esc(mv._id)}" style="margin-top:4px">Calidad del material</button>` : ''}
       ${!mv.anulado && mv.tipo !== 'consumo' && (soyDueno || mv.por === yo) ? `<button class="btn" type="button" data-mat="anular" data-mid="${esc(mv._id)}" style="margin-top:4px">Anular</button>` : ''}</div>`).join('') : '<p class="ayuda" style="margin:0">Sin movimientos todavía.</p>');
 }
@@ -4456,6 +4880,8 @@ $('#form-mezcla').addEventListener('submit', async e => {
   const ok = await guardarDoc(DIA + '/mezclas/' + cod, { cod, receta, m3, at: ahoraISO(), por: yo, foto });
   if (!ok) { g.disabled = false; g.textContent = 'Registrar'; return; }
   consumoMezcla(cod, receta, m3);
+  // Las probetas del lote se crean solas (cantidades en config/probetas); si falla, se cargan después con "Probetas de un lote anterior"
+  probCrear(cod, receta, AAMMDD).then(n => { if (n) registrar(`Probetas del lote ${cod} · ${n}`); }).catch(() => {});
   dm.close(); toast(`Mezcla registrada: lote ${cod}`);
   registrar(`Mezcla ${cod} · ${receta} · ${m2(m3)} m³${foto ? ' · con foto del ticket' : ''}`);
 });
@@ -4560,6 +4986,8 @@ function suscribir() {
   if (soyDueno) db.doc('enlaces/rrhh').onSnapshot(d => { CFG_RRHH = d.exists ? (d.data() || {}) : {}; if (modo === 'rrhh') dibujarRRHH(); }, fallo);
   if (soyDueno) db.collection('pcp').onSnapshot(s => { PCP = Object.fromEntries(s.docs.map(d => [d.id, d.data()])); if (modo === 'pcp') dibujarPCP(); }, fallo);
   db.collection('herreria_mov').onSnapshot(s => { HER_MOV = s.docs.map(d => ({ ...d.data(), _id: d.id })); llego(s); dibujarLogistica(); }, fallo);
+  db.collection('probetas').where('dia', '>=', probSumar(AAMMDD, -120)).onSnapshot(s => { PROBETAS = s.docs.map(d => ({ ...d.data(), _id: d.id })); llego(s); dibujarLogistica(); }, fallo);
+  db.doc('config/probetas').onSnapshot(d => { CFG_PROB = d.exists ? (d.data() || {}) : {}; dibujarLogistica(); }, fallo);
   db.collection('produccion_plan').orderBy('dia', 'desc').limit(4).onSnapshot(s => { PROD_PLAN = Object.fromEntries(s.docs.map(d => [d.id, d.data()])); if (modo === 'prod') { dibujarPlanProd(); dibujarJuegos(); } if (modo === 'pcp') dibujarPCP(); }, fallo);
   { const hoyM = new Date(), mesDe = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
     for (const m of [mesDe(hoyM), mesDe(new Date(hoyM.getFullYear(), hoyM.getMonth() + 1, 1))]) db.doc('produccion_plan/mes-' + m).onSnapshot(d => { ORDEN_MES[m] = d.exists ? d.data() : null; if (modo === 'prod') dibujarPlanProd(); if (modo === 'pcp') dibujarPCP(); }, fallo); }
@@ -4569,6 +4997,7 @@ function suscribir() {
   db.collection('herramientas_mov').orderBy('at', 'desc').limit(40).onSnapshot(s => { HERR_MOV = s.docs.map(d => ({ ...d.data(), _id: d.id })); if (modo === 'mat') dibujarHerramientas(); }, fallo);
   db.collection('materiales_mov').onSnapshot(s => { MAT_MOV = s.docs.map(d => ({ ...d.data(), _id: d.id })); llego(s); dibujarLogistica(); }, fallo);
   db.collection('conteo_cemento').onSnapshot(s => { CONT_CEM = mapa(s); if (modo === 'mat') dibujarMateriales(); }, fallo);
+  db.collection('conteo_aridos').onSnapshot(s => { CONT_ARI = mapa(s); if (modo === 'mat') dibujarMateriales(); }, fallo);
   db.doc('config/materiales').onSnapshot(d => { CFG_MAT = d.exists ? (d.data() || {}) : {}; dibujarLogistica(); }, fallo);
   db.collection('ordenes').where('abierta', '==', true).onSnapshot(s => { ORDENES = s.docs.map(d => ({ ...d.data(), _id: d.id })); llego(s); dibujarLogistica(); }, fallo);
 }
@@ -4595,7 +5024,7 @@ function sugerirPlanHer(cap) {
   const disp = k => k in libre ? libre[k] : hay(k), sumado = {};
   for (let vuelta = 0; vuelta < 20 && resta > 0; vuelta++) {
     const opciones = [1, 3, 4].map(casa => {
-      const kit = PIEZAS[casa].paredes.map(([cod]) => keyTipo(casa, 'pared', cod)), d = k => disp(k) + (sumado[k] || 0);
+      const kit = kitDe(casa, 'pared').map(([cod]) => keyTipo(casa, 'pared', cod)), d = k => disp(k) + (sumado[k] || 0);
       const juegos = Math.min(...kit.map(d)), faltan = kit.map(k => ({ k, q: juegos + 1 - d(k) })).filter(x => x.q > 0);
       return { casa, juegos, faltan, total: faltan.reduce((a, x) => a + x.q, 0) };
     }).filter(o => o.total > 0).sort((a, b) => a.total - b.total || a.casa - b.casa);
@@ -4692,7 +5121,7 @@ function sugerirPlanProd(cap) {
   for (let vuelta = 0; vuelta < 30; vuelta++) {
     const ops = [];
     for (const casa of [1, 3, 4]) for (const tipo of ['pared', 'losa']) {
-      const kit = PIEZAS[casa][tipo === 'pared' ? 'paredes' : 'losas'].map(([cod]) => keyTipo(casa, tipo, cod));
+      const kit = kitDe(casa, tipo).map(([cod]) => keyTipo(casa, tipo, cod));
       const juegos = Math.min(...kit.map(disp)), faltan = kit.filter(k => disp(k) < juegos + 1 && (libres[k] || []).some(m => !usados[m.p + '|' + m.j.cod + '|' + m.i] && cupo[m.p][tipo] > 0));
       const necesarias = kit.filter(k => disp(k) < juegos + 1).length;
       if (faltan.length && faltan.length === necesarias) ops.push({ casa, tipo, juegos, faltan });
@@ -4779,7 +5208,7 @@ function precioDe(m) { const it = (pcpPrecios().items || {})[m]; if (!it || !(it
 const pcpPlan = () => PCP['plan-' + pcpMes] || { mes: pcpMes, casas: {} };
 function kitPCP(t) {
   const P = PIEZAS[t.casa], sin = t.sinPared ? (pcpPlan().sinPared60 || null) : null;
-  return { paredes: P.paredes.filter(([c]) => c !== sin).map(([cod, m2]) => ({ key: keyTipo(t.casa, 'pared', cod), cod, m2, tipo: 'pared' })), losas: P.losas.map(([cod, m2]) => ({ key: keyTipo(t.casa, 'losa', cod), cod, m2, tipo: 'losa' })) };
+  return { paredes: kitDe(t.casa, 'pared').filter(([c]) => c !== sin).map(([cod, m2]) => ({ key: keyTipo(t.casa, 'pared', cod), cod, m2, tipo: 'pared' })), losas: kitDe(t.casa, 'losa').map(([cod, m2]) => ({ key: keyTipo(t.casa, 'losa', cod), cod, m2, tipo: 'losa' })) };
 }
 function stockPiezasPCP() {
   const st = {}, piso = {};
@@ -4812,7 +5241,7 @@ function calculoPCP() {
   // (misma regla que el plan diario: lo que sobra después del montaje, más una casa completa)
   const p2 = [];
   for (const casa of [1, 3, 4]) for (const tipo of ['pared', 'losa']) {
-    const kit = PIEZAS[casa][tipo === 'pared' ? 'paredes' : 'losas'].map(([cod, m2]) => ({ key: keyTipo(casa, tipo, cod), cod, m2, tipo }));
+    const kit = kitDe(casa, tipo).map(([cod, m2]) => ({ key: keyTipo(casa, tipo, cod), cod, m2, tipo }));
     if (!kit.length) continue;
     const sob = x => Math.max(0, (st[x.key] || 0) + (piso[x.key] || 0) - (dem[x.key] || 0));
     const niveles = kit.map(sob).sort((a, b) => a - b), juegos = niveles[0];
@@ -4822,7 +5251,7 @@ function calculoPCP() {
     const faltan = kit.filter(x => sob(x) < meta);
     for (const x of faltan) p2.push({ ...x, casa, juegos, meta, deJuego: kit.length - faltan.length, prod: meta - sob(x) });
   }
-  p2.sort((a, b) => b.deJuego / PIEZAS[b.casa][b.tipo === 'pared' ? 'paredes' : 'losas'].length - a.deJuego / PIEZAS[a.casa][a.tipo === 'pared' ? 'paredes' : 'losas'].length || ordenKey(a.key, b.key));
+  p2.sort((a, b) => b.deJuego / kitDe(b.casa, b.tipo).length - a.deJuego / kitDe(a.casa, a.tipo).length || ordenKey(a.key, b.key));
   const volPieza = x => { const L = PCP_TEC.ladrillo; return x.tipo === 'pared' ? x.m2 * (PCP_TEC.espPared - L.ocupa * L.esp) : x.m2 * PCP_TEC.espLosa; };
   const p2m2 = p2.reduce((a, x) => a + x.m2 * x.prod, 0), p2m3 = p2.reduce((a, x) => a + volPieza(x) * x.prod, 0);
   // Materiales de las piezas a producir (unidades base del stock)
@@ -4886,7 +5315,7 @@ function dibujarPCP() {
       <p class="ayuda" style="margin:0 0 6px"><span class="etq bad">P1</span> primero: lo que falta para el plan de montaje del mes, empezando por la pieza que alcanza para menos casas. <span class="etq h30">P2</span> después: piezas que completan la siguiente casa entera en stock de cada tipo.</p>
       <div class="tabla-wrap" style="overflow-x:auto"><table class="res pcp"><thead><tr><th>Prioridad</th><th>Pieza</th><th>Necesarias</th><th>En stock</th><th>En las pistas</th><th>Alcanza para</th><th>A producir</th></tr></thead><tbody>
       ${c.piezas.filter(x => x.prod).map((x, i) => `<tr><td><span class="etq bad">P1</span> ${i + 1}</td><td>${esc(nombreKey(x.key))}</td><td>${x.dem}</td><td>${x.st}</td><td>${x.piso || '—'}</td><td>${x.alcanza} de ${x.dem} casas</td><td><b>${x.prod}</b></td></tr>`).join('') || '<tr><td colspan="7">P1: el montaje del mes está cubierto con el stock y lo que está en las pistas.</td></tr>'}
-      ${c.p2.map((x, i) => `<tr><td><span class="etq h30">P2</span> ${i + 1}</td><td>${esc(nombreKey(x.key))}</td><td colspan="4"><small class="ayuda">${PIEZAS[x.casa].nombre.split(' · ')[0]}: pasa de ${x.juegos} a ${x.meta} ${x.meta === 1 ? 'casa completa' : 'casas completas'} en stock de ${x.tipo === 'pared' ? 'paredes' : 'losas'} (${x.deJuego} de ${PIEZAS[x.casa][x.tipo === 'pared' ? 'paredes' : 'losas'].length} piezas ya alcanzan)</small></td><td><b>${x.prod}</b></td></tr>`).join('')}</tbody></table></div>
+      ${c.p2.map((x, i) => `<tr><td><span class="etq h30">P2</span> ${i + 1}</td><td>${esc(nombreKey(x.key))}</td><td colspan="4"><small class="ayuda">${PIEZAS[x.casa].nombre.split(' · ')[0]}: pasa de ${x.juegos} a ${x.meta} ${x.meta === 1 ? 'casa completa' : 'casas completas'} en stock de ${x.tipo === 'pared' ? 'paredes' : 'losas'} (${x.deJuego} de ${kitDe(x.casa, x.tipo).length} piezas ya alcanzan)</small></td><td><b>${x.prod}</b></td></tr>`).join('')}</tbody></table></div>
       <p class="ayuda" style="margin:4px 0 0">La previsión de materiales y la herrería de abajo son solo de P1 (el montaje). P2 suma ${nPCP(c.p2m2)} m² y ${nPCP(c.p2m3, 2)} m³ de hormigón.</p>
       ${c.piezas.some(x => !x.prod) ? `<details style="margin-top:6px"><summary class="ayuda">Piezas ya cubiertas (${c.piezas.filter(x => !x.prod).length})</summary><div class="tabla-wrap" style="overflow-x:auto"><table class="res pcp"><tbody>${c.piezas.filter(x => !x.prod).map(x => `<tr class="pcp-cubierta"><td>${esc(nombreKey(x.key))}</td><td>necesarias ${x.dem}</td><td>en stock ${x.st}</td><td>en las pistas ${x.piso || 0}</td><td>✓</td></tr>`).join('')}</tbody></table></div></details>` : ''}
       <p class="ayuda" style="margin:4px 0 0">"En las pistas" = piezas ya cargadas que todavía no se izaron: se descuentan porque van a llegar al stock.</p>
@@ -4906,7 +5335,7 @@ function dibujarPCP() {
 let descargas = null, ORDEN_MES = {};
 const mesTxt = m => { try { return new Date(m + '-15T12:00:00').toLocaleDateString('es-PY', { month: 'long', year: 'numeric' }); } catch (e) { return m; } };
 function datosOrden(c) {
-  const kitLen = x => PIEZAS[x.casa][x.tipo === 'pared' ? 'paredes' : 'losas'].length;
+  const kitLen = x => kitDe(x.casa, x.tipo).length;
   return {
     tipo: 'mes', mes: pcpMes, dia: '000000',
     p1: c.piezas.filter(x => x.prod).map((x, i) => ({ n: i + 1, key: x.key, pieza: nombreKey(x.key), prod: x.prod, dem: x.dem, st: x.st, piso: x.piso || 0, alcanza: x.alcanza })),
