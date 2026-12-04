@@ -467,6 +467,9 @@ html{background:var(--bg)}
         <h3 class="sub">Revoque vertical</h3>
         <p class="ayuda">Paredes en stock a las que les falta revocar la otra cara. Marcá las que se revocaron y tocá "Registrar". Se pueden despachar sin el revoque vertical, pero el despacho lo avisa y queda anotado en el remito.</p>
         <div class="caja lista" id="log-revv"></div>
+        <h3 class="sub">Revoque y reparación de paredes del stock</h3>
+        <p class="ayuda">Para las paredes que ya estaban en stock (conteo y stock anterior): buscá la pieza, elegí el trabajo y la cantidad. No suma ni resta stock de paneles: registra los m² trabajados y descuenta el cemento, la arena y la cal del depósito.</p>
+        <div class="caja" id="log-trab"></div>
         <h3 class="sub">Stock en depósito</h3>
         <p class="ayuda">Paneles y losas en depósito por tipo y estado de calidad. Para cargar un camión usá "Despacho" (orden y remito); desde acá también se puede despachar marcando los paneles.</p>
         <div class="caja" id="log-stock"></div>
@@ -1598,6 +1601,7 @@ function dibujarLogistica() {
     : '<p class="ayuda" style="margin:0">Sin despachos hoy.</p>';
   dibujarOrdenes(oculto);
   dibujarCalc();
+  dibujarTrab();
   dibujarConteo();
 }
 // ---------- Croquis de sectores: cantidades y tipos por sector (según el croquis del depósito) ----------
@@ -2333,6 +2337,84 @@ document.addEventListener('input', e => {
     dibujarCalc();
   }
 });
+// ---------- Revoque y reparación de paredes del stock (pedido del gerente 04/12/2026) ----------
+// No toca el stock de paneles: guarda un consumo de materiales con los m² trabajados.
+// Receta del revoque por m³ (dato del gerente): agua 245 l · arena 1805 kg · cemento 350 kg · cal 100 kg; 2 cm por cara → por m² de cara × 0,02.
+const REVOQUE_M2 = { cemento: 7, arena: 36.1, cal: 2 };
+const TRAB_TXT = { revoque: 'Revoque vertical', reparacion: 'Reparación' };
+const idCal = () => (MATS().find(m => m.id !== 'cal' && /^cal(\s|$)/i.test(m.nombre)) || { id: 'cal' }).id;
+const lineasRevoque = m2 => Object.entries(REVOQUE_M2).map(([mat, q]) => ({ mat: mat === 'cal' ? idCal() : mat, cantidad: Math.round(q * m2 * 10) / 10 }));
+const m2Cara = k => { const [casa, tipo, cod] = k.split('|'), f = ((PIEZAS[casa] || {})[tipo === 'losa' ? 'losas' : 'paredes'] || []).find(x => x[0] === cod); return f ? f[1] : 0; };
+let TRAB_OPC = new Map();
+function opcionesTrab(tipo) {
+  const enDep = panelesStock().filter(c => estLog(c) === 'deposito' && danio(c) !== 'demolicion'), st = {};
+  for (const c of enDep) { const k = keyPanel(c); st[k] = (st[k] || 0) + cant(c); }
+  const oculto = !soyDueno && (CONTEOS.length > 0 || (CFG_CONTEO.recuento || []).length > 0);
+  TRAB_OPC = new Map();
+  for (const t of tiposCatalogo()) {
+    if (tipo === 'revoque' && t.tipo !== 'pared') continue;
+    const k = keyTipo(t.casa, t.tipo, t.cod), n = st[k] || 0; if (!n) continue;
+    TRAB_OPC.set(`${nombreKey(k)}${oculto ? '' : ' — ' + n + ' en stock'}`, { k, n: oculto ? null : n });
+  }
+  return [...TRAB_OPC.keys()].map(v => `<option value="${esc(v)}"></option>`).join('');
+}
+function dibujarTrab() {
+  const box = $('#log-trab'); if (!box) return;
+  const pt = puedeLog() || puedeCalidad();
+  if (!box.dataset.listo) {
+    box.dataset.listo = '1';
+    box.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px;align-items:end">
+        <label class="campo">Trabajo<select id="ts-tipo"><option value="revoque">Revoque vertical</option><option value="reparacion">Reparación</option></select></label>
+        <label class="campo" style="grid-column:span 2">Pieza (escribí para buscar)<input id="ts-pieza" list="ts-lista" autocomplete="off" placeholder="Ej.: 1-3 o Casa 4"></label>
+        <label class="campo">Cantidad<input id="ts-cant" type="text" inputmode="numeric" autocomplete="off" value="1"></label>
+        <label class="campo" id="ts-m2-l" hidden>m² reparados (total)<input id="ts-m2" type="text" inputmode="decimal" autocomplete="off" placeholder="Ej.: 1,5"></label>
+      </div>
+      <datalist id="ts-lista"></datalist>
+      <label class="campo">Nota (opcional)<input id="ts-nota" autocomplete="off" placeholder="Ej.: cara exterior, fisura en esquina"></label>
+      <p class="ayuda" id="ts-calc" style="margin:6px 0"></p>
+      <button class="btn prim" type="button" id="ts-ok">Registrar</button>
+      <div id="ts-hoy" style="margin-top:10px"></div>`;
+  }
+  $('#ts-lista').innerHTML = opcionesTrab($('#ts-tipo').value);
+  $('#ts-ok').disabled = !pt;
+  calcTrab();
+  const movs = MAT_MOV.filter(mv => mv.trabajo && !mv.anulado).sort((a, b) => a.at < b.at ? 1 : -1);
+  const hoy = movs.filter(mv => mv.dia === AAMMDD), d7 = movs.filter(mv => Date.now() - Date.parse(mv.at) < 7 * DIA_MS);
+  const tot = (ms, t) => ms.filter(mv => mv.trabajo.tipo === t).reduce((a, mv) => a + (mv.trabajo.m2 || 0), 0);
+  $('#ts-hoy').innerHTML = `<p class="ayuda" style="margin:0 0 4px"><b>Hoy:</b> revoque ${fmtN(Math.round(tot(hoy, 'revoque') * 100) / 100)} m² · reparación ${fmtN(Math.round(tot(hoy, 'reparacion') * 100) / 100)} m² · <b>últimos 7 días:</b> revoque ${fmtN(Math.round(tot(d7, 'revoque') * 100) / 100)} m² · reparación ${fmtN(Math.round(tot(d7, 'reparacion') * 100) / 100)} m²</p>`
+    + hoy.map(mv => `<div class="caja remito" style="margin-top:6px"><b>${esc(TRAB_TXT[mv.trabajo.tipo])}</b> · ${esc(mv.trabajo.cantidad + ' × ' + (mv.trabajo.key === 'varias' ? 'paredes' : nombreKey(mv.trabajo.key)))} · ${fmtN(mv.trabajo.m2)} m² · ${esc(hora(mv.at))} · ${esc(quien(mv.por))}${mv.nota ? '<br><small class="ayuda">' + esc(mv.nota) + '</small>' : ''}</div>`).join('');
+}
+function leerTrab() {
+  const tipo = $('#ts-tipo').value, o = TRAB_OPC.get($('#ts-pieza').value), q = parseInt($('#ts-cant').value, 10);
+  const m2r = parseFloat(String($('#ts-m2').value).replace(/\./g, '').replace(',', '.'));
+  const m2 = !o || !(q >= 1) ? 0 : tipo === 'revoque' ? Math.round(m2Cara(o.k) * q * 100) / 100 : (m2r > 0 ? m2r : 0);
+  return { tipo, o, q, m2 };
+}
+function calcTrab() {
+  const el = $('#ts-calc'); if (!el) return;
+  $('#ts-m2-l').hidden = $('#ts-tipo').value !== 'reparacion';
+  const { o, m2 } = leerTrab();
+  el.innerHTML = !o ? 'Elegí la pieza de la lista.' : !m2 ? 'Poné la cantidad' + ($('#ts-tipo').value === 'reparacion' ? ' y los m² reparados.' : '.')
+    : `<b>${fmtN(m2)} m²</b> → se descuenta: ${lineasRevoque(m2).map(l => `${matDe(l.mat).nombre.toLowerCase()} ${fmtN(l.cantidad)} kg`).join(' · ')} (${fmtN(Math.round(lineasRevoque(m2)[0].cantidad / 50 * 10) / 10)} bolsas de cemento)`;
+}
+document.addEventListener('input', e => { if (e.target && ['ts-pieza', 'ts-cant', 'ts-m2'].includes(e.target.id)) calcTrab(); });
+document.addEventListener('change', e => { if (e.target && e.target.id === 'ts-tipo') { $('#ts-pieza').value = ''; $('#ts-lista').innerHTML = opcionesTrab(e.target.value); calcTrab(); } });
+document.addEventListener('click', async e => {
+  if (!e.target.closest('#ts-ok')) return;
+  const { tipo, o, q, m2 } = leerTrab(), nota = $('#ts-nota').value.trim() || null;
+  if (!o) { $('#ts-pieza').focus(); return toast('Elegí la pieza de la lista'); }
+  if (!(q >= 1)) { $('#ts-cant').focus(); return toast('Poné la cantidad'); }
+  if (o.n != null && q > o.n) { $('#ts-cant').focus(); return toast(`En stock hay ${o.n}`); }
+  if (!m2) { $('#ts-m2').focus(); return toast('Poné los m² reparados'); }
+  const b = $('#ts-ok'); b.disabled = true;
+  const at = ahoraISO(), id = 'TS-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  const ok = await guardarDoc('materiales_mov/' + id, { tipo: 'consumo', dia: AAMMDD, at, por: yo, ref: `${TRAB_TXT[tipo].toLowerCase()} · ${q} × ${nombreKey(o.k)} · ${fmtN(m2)} m²`, nota, trabajo: { tipo, key: o.k, cantidad: q, m2 }, lineas: lineasRevoque(m2) });
+  b.disabled = false; if (!ok) return;
+  toast(`${TRAB_TXT[tipo]} registrado: ${q} × ${nombreKey(o.k)} · ${fmtN(m2)} m²`);
+  registrarLog(`${TRAB_TXT[tipo]} (stock) · ${q} × ${nombreKey(o.k)} · ${fmtN(m2)} m²${nota ? ' · ' + nota : ''}`);
+  $('#ts-pieza').value = ''; $('#ts-cant').value = '1'; $('#ts-m2').value = ''; $('#ts-nota').value = '';
+  dibujar();
+});
 function abrirRevV() {
   const ps = panelesStock().filter(c => selRevV.has(keyLog(c)) && faltaRevV(c)); if (!ps.length) return;
   const m2 = ps.reduce((a, c) => a + m2Panel(c), 0);
@@ -2361,6 +2443,7 @@ function abrirRevV() {
     const g = $('#lg-ok'); g.disabled = true; g.textContent = 'Guardando…';
     const at = ahoraISO(); let n = 0;
     for (const c of ps) { if (!(await guardarCiclo(c, { revVertical: { at, por: yo, grietas, fino, obs, nota, foto } }))) break; n++; }
+    if (n) { const m2n = Math.round(ps.slice(0, n).reduce((a, c) => a + m2Panel(c), 0) * 100) / 100; if (m2n) guardarDoc('materiales_mov/RV-' + Date.parse(at).toString(36), { tipo: 'consumo', dia: AAMMDD, at, por: yo, ref: `revoque vertical · ${n} ${n === 1 ? 'pared' : 'paredes'} · ${fmtN(m2n)} m²`, trabajo: { tipo: 'revoque', key: n === 1 ? keyPanel(ps[0]) : 'varias', cantidad: n, m2: m2n }, lineas: lineasRevoque(m2n) }); }
     dlg.close(); selRevV.clear();
     toast(`Revoque vertical registrado: ${n} ${n === 1 ? 'pared' : 'paredes'}${obs ? ' · con observaciones' : ''}`);
     registrarLog(`Revoque vertical · ${n} ${n === 1 ? 'pared' : 'paredes'} · ${fmtN(Math.round(m2 * 100) / 100)} m²${obs ? ' · con observaciones: ' + nota : ''}`);
@@ -3345,7 +3428,7 @@ function htmlConteoCem() {
     ? `<p class="cc-res"><b>Consumo real de hoy:</b> ${fmtN(bolsasDe(r.real))} bolsas · <b>descontado en el sistema (mezclas y salidas):</b> ${fmtN(bolsasDe(r.con))} bolsas · <b>diferencia:</b> <span class="${Math.abs(r.dif) > 2 * BOLSA_KG ? 'obs' : ''}">${sgn(bolsasDe(r.dif))} bolsas</span>${r.ing ? ` <small class="ayuda">(entraron ${fmtN(bolsasDe(r.ing))} bolsas)</small>` : ''}</p>`
     : (r.ini ? '<p class="ayuda" style="margin:6px 0 0">Falta el conteo de cierre para calcular el consumo real del día.</p>' : '<p class="ayuda" style="margin:6px 0 0">Contá las bolsas al empezar y al terminar la jornada: así se ve cuánto cemento se usó de verdad frente a lo que el sistema descontó (mezclas y salidas). El cemento del revoque se anota como salida.</p>');
   const dias = Object.keys(CONT_CEM).sort().reverse().slice(0, 7);
-  const tabla = dias.length ? `<details style="margin-top:8px"><summary class="ayuda">Últimos días</summary><div class="tabla-wrap" style="overflow-x:auto"><table class="res"><thead><tr><th>Día</th><th>Inicio</th><th>Cierre</th><th>Real</th><th>Sistema</th><th>Dif.</th></tr></thead><tbody>${dias.map(d => { const x = resumenCemDia(d); return `<tr><td>${esc(fechaTxt(d))}</td><td>${x.ini ? fmtN(bolsasDe(x.ini.kg)) : '—'}</td><td>${x.fin ? fmtN(bolsasDe(x.fin.kg)) : '—'}</td><td>${x.real != null ? fmtN(bolsasDe(x.real)) : '—'}</td><td>${fmtN(bolsasDe(x.con))}</td><td>${x.dif != null ? sgn(bolsasDe(x.dif)) : '—'}</td></tr>`; }).join('')}</tbody></table></div><p class="ayuda" style="margin:4px 0 0">Cantidades en bolsas de 50 kg. Dif. = real − sistema. Si es positiva, se usó más cemento del que el sistema descontó con las mezclas y las salidas registradas. El cemento que se saque para el revoque hay que anotarlo como salida ("Registrar salida o consumo"), porque no viene en el ticket del hormigón.</p></details>` : '';
+  const tabla = dias.length ? `<details style="margin-top:8px"><summary class="ayuda">Últimos días</summary><div class="tabla-wrap" style="overflow-x:auto"><table class="res"><thead><tr><th>Día</th><th>Inicio</th><th>Cierre</th><th>Real</th><th>Sistema</th><th>Dif.</th></tr></thead><tbody>${dias.map(d => { const x = resumenCemDia(d); return `<tr><td>${esc(fechaTxt(d))}</td><td>${x.ini ? fmtN(bolsasDe(x.ini.kg)) : '—'}</td><td>${x.fin ? fmtN(bolsasDe(x.fin.kg)) : '—'}</td><td>${x.real != null ? fmtN(bolsasDe(x.real)) : '—'}</td><td>${fmtN(bolsasDe(x.con))}</td><td>${x.dif != null ? sgn(bolsasDe(x.dif)) : '—'}</td></tr>`; }).join('')}</tbody></table></div><p class="ayuda" style="margin:4px 0 0">Cantidades en bolsas de 50 kg. Dif. = real − sistema. Si es positiva, se usó más cemento del que el sistema descontó con las mezclas y las salidas registradas. El revoque vertical se descuenta solo al registrarlo en Stock (cemento, arena y cal); el resto del cemento que se saque para revoque hay que anotarlo como salida ("Registrar salida o consumo"), porque no viene en el ticket del hormigón.</p></details>` : '';
   return `<div class="caja" style="margin-bottom:10px"><h4 style="margin:0 0 6px">Cemento · conteo del día</h4>${fila('inicio', 'Inicio de la jornada', r.ini)}${fila('fin', 'Cierre de la jornada', r.fin)}${resumen}${tabla}</div>`;
 }
 function abrirConteoCem(tipo) {
@@ -3493,7 +3576,7 @@ const MATERIALES_BASE = [
   { id: 'piedra', nombre: 'Piedra triturada', unidad: 'kg' }, { id: 'aditivo', nombre: 'Aditivo', unidad: 'l' },
   { id: 'hierro', nombre: 'Hierro (otros, por kg)', unidad: 'kg' }, { id: 'ladrillo', nombre: 'Ladrillos', unidad: 'u' },
   { id: 'planchuela', nombre: 'Planchuelas', unidad: 'u' }, { id: 'desencofrante', nombre: 'Desencofrante', unidad: 'l' },
-  { id: 'gancho', nombre: 'Ganchos de izaje', unidad: 'u' },
+  { id: 'gancho', nombre: 'Ganchos de izaje', unidad: 'u' }, { id: 'cal', nombre: 'Cal', unidad: 'kg' },
 ];
 // Consumo por m³ de hormigón (datos/recetas.json, dato del gerente 09/11/2026). El agua no se lleva en stock.
 const RECETA_MAT = { H30: { cemento: 340, arena: 703, piedra: 926, aditivo: 2 } };
